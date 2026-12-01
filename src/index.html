@@ -1,4 +1,4 @@
-<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>body{margin:0}</style></head><body>
 <title>Proving Ground</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -326,6 +326,9 @@
 <div id="walkFade" class="walk-fade"></div>
 <div class="touch-exit" aria-hidden="true"><div class="cluster exit-c"><div class="pad exit" data-in="exit">GET OUT</div></div></div>
 
+<!-- the map: map/map.json and map/terrain.json, put in here by build.js -->
+<script type="application/json" id="pg-map">{{map/map.json}}</script>
+<script type="application/json" id="pg-terrain">{{map/terrain.json}}</script>
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.176.0/build/three.webgpu.js",
@@ -344,7 +347,12 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
 (async () => {
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const coarse = window.matchMedia('(pointer: coarse)').matches;
-  let seed = 20261027;
+  // ---------- The map ----------
+  // Everything authored about the island (streets, canal, railway, sites, ramps, country roads, the natural ground,
+  // district styles, places, start points) comes from the map package; the code below builds the world from it.
+  const MAP = JSON.parse(document.getElementById('pg-map').textContent);
+  const TERRAIN = JSON.parse(document.getElementById('pg-terrain').textContent);
+  let seed = MAP.seed;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const range = (a, b) => a + rnd() * (b - a);
   const pick = a => a[Math.floor(rnd() * a.length)];
@@ -638,28 +646,21 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
   // ---------- City plan (west of the island) ----------
   // Streets are centreline polylines with a width class. buildRoadGraph() splits them wherever they meet into
   // junction nodes and edges; road surfaces, markings, traffic, kerbside spots and buildings all work from that.
-  const W_EDGE = -560, Z_EDGE = 450, E_EDGE = 206; // city land: x from W_EDGE to E_EDGE, |z| <= Z_EDGE
-  const RC = { // half-width, and traffic lane offsets measured to the right of the direction of travel
-    boulevard: { hw: 9, lanes: [2.25, 6.75] },
-    avenue: { hw: 7, lanes: [3.5] },
-    street: { hw: 6, lanes: [3] },
-    rise: { hw: 5.2, lanes: [2.6] },
-    lane: { hw: 4.4, lanes: [2.2] },
-    alley: { hw: 2.8, lanes: [] },
-    ring: { hw: 7, lanes: [-2.6, 2.6] },
-  };
-  const RING = { x: 0, z: 0, r: 19, island: 11.5 }; // the roundabout where the two boulevards cross
+  const { cityWest: W_EDGE, halfDepth: Z_EDGE, cityEast: E_EDGE } = MAP.world; // city land: x from W_EDGE to E_EDGE, |z| <= Z_EDGE
+  const RC = MAP.roadClasses; // half-width, and traffic lane offsets measured to the right of the direction of travel
+  const RING = MAP.roundabout; // the roundabout where the two boulevards cross
   const D2R = Math.PI / 180;
   function arcPts(cx, cz, r, a0, a1, step = 4) {
     const n = Math.max(2, Math.ceil(Math.abs(a1 - a0) * D2R * r / step)), out = [];
     for (let i = 0; i <= n; i++) { const a = (a0 + (a1 - a0) * i / n) * D2R; out.push([cx + r * Math.cos(a), cz + r * Math.sin(a)]); }
     return out;
   }
-  const ringPt = deg => [RING.x + RING.r * Math.cos(deg * D2R), RING.z + RING.r * Math.sin(deg * D2R)];
+  // a path from the map: a polyline (pts), a Catmull-Rom spline through control points (spline) or an arc
+  const pathPts = o => (o.arc ? arcPts(o.arc.x, o.arc.z, o.arc.r, o.arc.from, o.arc.to, o.arc.step) : o.spline ? catmull(o.spline.ctrl, o.spline.step) : o.pts);
 
   // Mill Cut: a canal from the harbour wall north through the docks, curving north-west out to sea
-  const CANAL_HW = 8;
-  const CANAL = catmull([[-250, -480], [-250, -200], [-250, 20], [-262, 72], [-300, 118], [-370, 163], [-450, 203], [-520, 238], [-600, 270]], 3);
+  const CANAL_HW = MAP.canal.halfWidth;
+  const CANAL = pathPts(MAP.canal);
   const CZ0 = -480, CZ1 = 270, canalX = new Float32Array(CZ1 - CZ0 + 2), canalHX = new Float32Array(CZ1 - CZ0 + 2);
   for (let i = 0; i < CANAL.length - 1; i++) { // canal centre and horizontal half-width for every metre of z
     const [x1, z1] = CANAL[i], [x2, z2] = CANAL[i + 1];
@@ -677,54 +678,7 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
   function inCanal(x, z, margin = 0) { const c = canalSpan(z); return !!c && Math.abs(x - c[0]) < c[1] + margin; }
 
   // ----- the streets -----
-  const ROADS = [];
-  const road = (name, cls, pts, o = {}) => { ROADS.push({ name, cls, pts, ...o }); };
-  const curvy = pts => catmull(pts, 4);
-  road('Central Avenue', 'boulevard', [[0, -410], ringPt(-90)]);
-  road('Central Avenue', 'boulevard', [ringPt(90), [0, 410]]);
-  road('Harbour Boulevard', 'boulevard', [[-520, 0], ringPt(180)]);
-  road('Harbour Boulevard', 'boulevard', [ringPt(0), [200, 0]]);
-  road('Kingsway', 'avenue', [ringPt(145), [-200, 140], [-330, 230]]);
-  road('Foundry Way', 'avenue', [ringPt(-42), [140, -126]]);
-  road('Crown Circus', 'ring', arcPts(RING.x, RING.z, RING.r, 180, -180), { oneway: true, ring: true });
-  // the old grid, kept where it still works: downtown, Old Market, the docks and Foundry Row
-  for (const [x, z1, z2, name] of [[-60, -410, 410, 'Mill Street'], [70, -410, 410, 'Brook Street'], [140, -410, 0, 'Brimley Road'], [140, 70, 410, 'Brimley Road'],
-    [200, -410, 410, 'East Parade'], [-130, -410, 140, 'Tanner Street'], [-210, -410, 70, 'Weaver Street'], [-290, -410, 0, 'Dock Street'],
-    [-370, -410, 0, 'Rope Walk'], [-440, -410, 0, 'Slipway'], [-520, -410, 410, 'Marine Parade']]) road(name, 'street', [[x, z1], [x, z2]]);
-  for (const [z, x1, x2, name] of [[-410, -520, 200, 'Quay Road'], [-330, -520, 200, 'Anchor Street'], [-250, -520, 200, 'Chain Street'], [-170, -520, 200, 'Forge Street'],
-    [-90, -520, 200, 'Mercer Street'], [70, -210, 200, 'Market Street'], [140, -200, 200, 'Station Road'], [210, -60, 200, 'Cathedral Street'],
-    [280, -60, 200, 'Tower Street'], [340, -60, 200, 'Gallery Street'], [410, -520, 200, 'North Parade']]) road(name, 'street', [[x1, z], [x2, z]]);
-  // Kettle Hill and the West End: curving streets, a crescent, closes and a lane along the canal
-  road('Kettle Rise', 'rise', curvy([[-60, 210], [-110, 214], [-160, 232], [-215, 250], [-270, 250], [-330, 230], [-390, 240], [-450, 265], [-520, 275]]));
-  const HAW = { x: -250, z: 410, r: 90 };
-  const hawPt = deg => [HAW.x + HAW.r * Math.cos(deg * D2R), HAW.z + HAW.r * Math.sin(deg * D2R)];
-  road('Hawthorn Crescent', 'lane', arcPts(HAW.x, HAW.z, HAW.r, 180, 360));
-  road('Church Lane', 'lane', curvy([[-330, 230], [-328, 290], hawPt(225)]));
-  road('Rose Close', 'lane', [[-215, 250], [-212, 216], [-210, 194]], { bulb: true });
-  road('Elm Close', 'lane', curvy([[-450, 265], [-453, 300], [-450, 330]]), { bulb: true });
-  road('Lock Street', 'street', curvy([[-370, 0], [-372, 60], [-380, 120], [-392, 180], [-390, 240]]));
-  road('Wharf Lane', 'lane', curvy([[-440, 0], [-445, 50], [-470, 95], [-520, 120]]));
-  road('Quay Close', 'lane', [[-290, 0], [-290, 50]], { bulb: true });
-  { // Canal Walk follows the north-east bank, 15 m from the middle of the canal
-    const pts = [];
-    for (let i = 1; i < CANAL.length - 1; i++) {
-      const [x, z] = CANAL[i]; if (z < 0) continue;
-      const a = CANAL[i - 1], b = CANAL[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      const p = [x + (b[1] - a[1]) / L * 15, z - (b[0] - a[0]) / L * 15];
-      if (p[0] < -514) break;
-      pts.push(p);
-    }
-    const a = pts[pts.length - 2], b = pts[pts.length - 1], t = (-520 - b[0]) / (b[0] - a[0]);
-    pts.push([-520, b[1] + (b[1] - a[1]) * t]);
-    pts.unshift([pts[0][0], 0]);
-    road('Canal Walk', 'lane', pts);
-  }
-  // alleys: narrow, no traffic
-  road("Cooper's Alley", 'alley', [[-130, -45], [0, -45]]);
-  road('Bell Alley', 'alley', [[105, 140], [105, 210]]);
-  road('Spire Passage', 'alley', [[0, 245], [70, 245]]);
-  road('Tannery Yard', 'alley', [[-520, -290], [-440, -290]]);
-  road('Back Lane', 'alley', [[-110, 214], [-108, 300], [-60, 300]]);
+  const ROADS = MAP.roads.map(r => ({ name: r.name, cls: r.cls, pts: pathPts(r), oneway: r.oneway, ring: r.ring, bulb: r.bulb }));
 
   // ----- road graph: split every street where it meets another -----
   const NODES = [], EDGES = [];
@@ -879,10 +833,10 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
   const roadY = (x, z) => { const b = bridgeY(x, z); return b === null ? 0 : b; };
 
   // ----- the elevated railway: Westbank, Market Square and Central stations -----
-  const RAIL = catmull([[-478, 110], [-400, 108], [-260, 100], [-120, 104], [20, 106], [188, 106]], 3);
+  const RAIL = pathPts(MAP.railway);
   const railCum = [0];
   for (let i = 1; i < RAIL.length; i++) railCum.push(railCum[i - 1] + Math.hypot(RAIL[i][0] - RAIL[i - 1][0], RAIL[i][1] - RAIL[i - 1][1]));
-  const railLen = railCum[railCum.length - 1], RAIL_TOP = 9;
+  const railLen = railCum[railCum.length - 1], RAIL_TOP = MAP.railway.deckTop;
   function railAt(s) {
     s = clamp(s, 0, railLen);
     let lo = 0, hi = railCum.length - 1;
@@ -891,7 +845,7 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
     return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, (b[0] - a[0]) / L, (b[1] - a[1]) / L];
   }
   const railS = x => { let best = 0, bd = Infinity; for (let i = 0; i < RAIL.length; i++) { const d = Math.abs(RAIL[i][0] - x); if (d < bd) { bd = d; best = railCum[i]; } } return best; };
-  const STATIONS = [{ name: 'Westbank', s: railS(-446) }, { name: 'Market Square', s: railS(-186) }, { name: 'Central', s: railS(106) }];
+  const STATIONS = MAP.railway.stations.map(st => ({ name: st.name, s: railS(st.x) }));
   const railZ = new Float32Array(700); // the line runs west to east, so its z can be looked up by x
   for (let i = 0; i < RAIL.length - 1; i++) {
     const [x1, z1] = RAIL[i], [x2, z2] = RAIL[i + 1];
@@ -901,37 +855,26 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
 
   // ----- open spaces and landmark sites, kept free of ordinary buildings -----
   const inRect = (R, x, z) => x > R.x1 && x < R.x2 && z > R.z1 && z < R.z2;
-  const PARK = { x1: 76, z1: 9, x2: 194, z2: 64 };
+  const SITES = MAP.sites, PARK = SITES.brimleyPark;
   const isPark = (x, z) => inRect(PARK, x, z);
-  const PLAZA = { x1: -204, z1: 9, x2: -136, z2: 64 };      // Market Square
-  const PETROL = { x1: -204, z1: -84, x2: -136, z2: -44 };  // Shoreline Fuel
-  const CARPARK = { x1: -50, z1: 150, x2: -12, z2: 200 };
-  const CHURCH = { x1: -312, z1: 256, x2: -266, z2: 312 };  // St Mary's and its churchyard
+  const PLAZA = SITES.marketSquare, PETROL = SITES.shorelineFuel, CARPARK = SITES.multiStorey;
+  const CHURCH = SITES.stMarys; // St Mary's and its churchyard
   const inPlaza = (x, z) => inRect(PLAZA, x, z);
   // Hawthorn Gardens: a park inside Hawthorn Crescent, entered from the crescent opposite St Mary's
-  const GARDENS = { x: -250, z: 410, r: 68 };
+  const GARDENS = SITES.hawthornGardens;
   const inGardens = (x, z) => z < GARDENS.z + 3 && Math.hypot(x - GARDENS.x, z - GARDENS.z) < GARDENS.r;
   const gardenGate = (x, z) => Math.abs(x - GARDENS.x) < 3 && z > 322 && z < GARDENS.z - GARDENS.r + 2;
   // Kettle Hill Rec: a football ground on the open land between the crescent and Marine Parade, with a drive in
   // from Hawthorn Crescent
-  const REC = { x1: -498, z1: 345, x2: -362, z2: 388 }, REC_LANE = { x1: -367, z1: 375, x2: -336, z2: 383 };
+  const REC = SITES.kettleHillRec, REC_LANE = SITES.recDrive;
   const inRec = (x, z) => inRect(REC, x, z);
   // Rope Walk Warehouses: the docks block between Slipway, Rope Walk, Anchor Street and Chain Street, cleared for two
   // warehouses you can drive into, a fenced yard and a car park; the gate opens onto Chain Street
-  const DOCKBLK = { x1: -434, z1: -326, x2: -376, z2: -256 }, DOCK_GATE = { x: -406, z: -257 };
+  const DOCKBLK = SITES.ropeWalkWarehouses, DOCK_GATE = DOCKBLK.gate;
 
   // Every ramp is a stunt jump: clear `need` metres from take-off to landing (water: a splash landing counts).
   // a is the direction you drive up it. Countryside ramps sit on the terrain once the heightfield exists.
-  const ramps = [
-    { x: 110, z: 25, a: 0, w: 7, l: 12, h: 2.2 },
-    { x: 165, z: 48, a: Math.PI, w: 7, l: 12, h: 2.2 },
-    { x: 140, z: 22, a: 0, w: 7, l: 12, h: 2.2, stunt: 'Brimley Hop', need: 20 }, // run-up: north along the x = 140 road
-    { x: -300, z: -432, a: Math.PI, w: 8, l: 14, h: 2.6, stunt: 'Pier Plunge', need: 18, water: true },
-    { x: 500, z: 335, a: 0, w: 8, l: 14, h: 3.2, country: true, stunt: 'Leap of Faith', need: 50 },
-    { x: 620, z: 95, a: Math.PI, w: 8, l: 14, h: 4, country: true, stunt: 'Downs Drop', need: 50 },
-    { x: 746, z: -40, a: Math.PI / 2, w: 8, l: 14, h: 4.2, country: true, stunt: 'Coastal Crossing', need: 32 },
-    { x: -391, z: -299, a: Math.PI, w: 4, l: 8, h: 1.4 }, // inside the Rope Walk warehouse
-  ];
+  const ramps = MAP.ramps.map(r => ({ ...r }));
   for (const r of ramps) { r.y = 0; r.dir = [Math.sin(r.a), Math.cos(r.a)]; }
   const RUNUP = 110; // countryside ramps get a dirt run-up this long, so the car can reach jump speed off-road
   const inRunup = (r, x, z) => {
@@ -954,8 +897,8 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
   }
 
   // ---------- Countryside terrain (east of the island) ----------
-  const ISLE_E = 840;                         // east coast
-  const MX = 540, MZ = 140;                   // Halcyon House
+  const ISLE_E = MAP.world.islandEast;        // east coast
+  const MX = MAP.estate.x, MZ = MAP.estate.z; // Halcyon House
   function hash2(ix, iz) {
     let h = (Math.imul(ix, 374761393) + Math.imul(iz, 668265263)) | 0;
     h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16;
@@ -967,16 +910,15 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
     const a = hash2(ix, iz), b = hash2(ix + 1, iz), c = hash2(ix, iz + 1), d = hash2(ix + 1, iz + 1);
     return lerp(lerp(a, b, sx), lerp(c, d, sx), sz);
   }
-  const fbm = (x, z) => vnoise(x / 190, z / 190) * 0.55 + vnoise(x / 85 + 31, z / 85 + 17) * 0.3 + vnoise(x / 38 + 7, z / 38 + 53) * 0.15;
   const coastDist = (x, z) => Math.min(ISLE_E - x, Z_EDGE - Math.abs(z));
-  function rawH(x, z) {
-    const inl = smooth(210, 340, x) * smooth(0, 120, coastDist(x, z));
-    return 0.18 + inl * (38 * Math.pow(fbm(x, z), 1.4) + 30 * Math.exp(-((x - MX) ** 2 + (z - MZ) ** 2) / 22500));
-  }
-  const PLATEAU = rawH(MX, MZ);
+  // the natural ground, from the map's height grid (bilinear between grid points); roads are cut in further down
+  const PLATEAU = MAP.estate.ground; // the level hilltop Halcyon House stands on
+  const NATURAL = (() => { const b = atob(TERRAIN.heights), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return new Float32Array(u.buffer); })();
   function naturalH(x, z) {
-    let h = lerp(PLATEAU, rawH(x, z), smooth(70, 130, Math.hypot(x - MX, z - MZ)));
-    return lerp(-6, h, smooth(0, 55, coastDist(x, z)));
+    const T = TERRAIN, W = T.nz + 1;
+    const fx = clamp((x - T.x0) / T.step, 0, T.nx), fz = clamp((z - T.z0) / T.step, 0, T.nz);
+    const i = Math.min(Math.floor(fx), T.nx - 1), j = Math.min(Math.floor(fz), T.nz - 1), tx = fx - i, tz = fz - j;
+    return lerp(lerp(NATURAL[i * W + j], NATURAL[(i + 1) * W + j], tx), lerp(NATURAL[i * W + j + 1], NATURAL[(i + 1) * W + j + 1], tx), tz);
   }
 
   // Ribbons: roads laid over the terrain as smooth splines
@@ -994,19 +936,11 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
     out.push(pts[pts.length - 1].slice());
     return out;
   }
-  const COAST_ROAD = [[206, -90], [260, -110], [330, -170], [420, -260], [520, -330], [640, -360], [740, -320], [770, -220], [775, -80], [770, 60], [745, 200], [690, 320], [600, 375], [470, 385], [360, 340], [280, 270], [206, 210]];
-  const ESTATE_TRACK = [[420, -260], [425, -215], [405, -170], [440, -125], [470, -80], [440, -35], [465, 10], [505, 35], [522, 68], [540, 96], [540, 112]];
-  const RIBBONS = [
-    { name: 'Coast Road', type: 'asphalt', hw: 5, ctrl: COAST_ROAD },
-    { name: 'Estate Track', type: 'dirt', hw: 3.2, ctrl: ESTATE_TRACK },
-    // Orchard Vale, the hillside suburb: winding streets off the city's east edge, closes ending in turning circles
-    { name: 'Orchard Way', type: 'asphalt', minor: true, hw: 4.4, ctrl: [[206, 70], [240, 72], [275, 85], [305, 110], [325, 150], [330, 200], [318, 250], [300, 285]], city: true, joinEnd: 0 },
-    { name: 'Hill Rise', type: 'asphalt', minor: true, hw: 4.4, ctrl: [[206, 140], [240, 141], [272, 150], [300, 158], [325, 165]], city: true, joinEnd: 2 },
-    { name: 'Meadow Crescent', type: 'asphalt', minor: true, hw: 4, ctrl: [[275, 85], [285, 45], [320, 25], [358, 40], [372, 80], [362, 120], [328, 140]], joinStart: 2, joinEnd: 2 },
-    { name: 'Apple Close', type: 'asphalt', minor: true, hw: 4, ctrl: [[305, 110], [330, 98], [346, 88]], joinStart: 2, bulb: true },
-    { name: 'Cherry Close', type: 'asphalt', minor: true, hw: 4, ctrl: [[330, 200], [362, 205], [380, 212]], joinStart: 2, bulb: true },
-    { name: 'Plum Close', type: 'asphalt', minor: true, hw: 4, ctrl: [[320, 25], [318, 0], [316, -22]], joinStart: 4, bulb: true },
-  ];
+  // countryRoads[0] is the Coast Road loop, [1] the Estate Track up to Halcyon House, the rest Orchard Vale's streets;
+  // a road may start or end on another (joinStart/joinEnd name it), snapping to it
+  const RIBBONS = MAP.countryRoads.map(r => ({ ...r, ctrl: r.ctrl.map(p => p.slice()) }));
+  for (const rb of RIBBONS) for (const k of ['joinStart', 'joinEnd']) if (rb[k] != null) rb[k] = RIBBONS.findIndex(o => o.name === rb[k]);
+  const ESTATE_TRACK = RIBBONS[1].ctrl;
   const RB_CELL = 16, ribBuckets = new Map();
   function ribbonNear(x, z, maxR) {
     let best = null, bd = maxR;
@@ -1076,7 +1010,7 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
   const bulbAt = (x, z) => RIB_BULBS.some(b => Math.hypot(x - b.x, z - b.z) < b.r);
 
   // Heightfield: 4 m grid, triangulated exactly as drawn so the car sits on what you see
-  const TX0 = E_EDGE, TZ0 = -490, TS = 4, TNX = 170, TNZ = 245;
+  const TX0 = TERRAIN.x0, TZ0 = TERRAIN.z0, TS = TERRAIN.step, TNX = TERRAIN.nx, TNZ = TERRAIN.nz;
   const TW = TNZ + 1;
   const TH = new Float32Array((TNX + 1) * TW);
   for (let i = 0; i <= TNX; i++) for (let j = 0; j <= TNZ; j++) {
@@ -1128,15 +1062,7 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
   }
 
   // building styles by district: frontage widths, depths and heights in metres
-  const STYLE = {
-    downtown: { name: 'Spire District', w: [18, 32], d: [16, 30], h: [22, 64], set: 2.6, gap: [0, 4], kinds: ['glass', 'glass', 'office'], cols: ['#ffffff', '#d6e6f0', '#c8d8d0', '#e0e0e8', '#e8e4dc'] },
-    commercial: { name: 'Old Market', w: [10, 20], d: [12, 22], h: [8, 22], set: 2.6, gap: [0, 1], shops: 0.8, kinds: ['office', 'brick', 'office'], cols: ['#e6d3a8', '#d9c3b0', '#c4d4cc', '#e8e0d0', '#d6b38f', '#b9c7d6'] },
-    westend: { name: 'West End', w: [8, 13], d: [10, 15], h: [9, 15], set: 2.6, gap: [0, 0], shops: 0.35, kinds: ['brick'], cols: ['#c98b5e', '#b5654a', '#d2a679', '#a0503e', '#e0c9a6', '#9c6b53'] },
-    residential: { name: 'Kettle Hill', terrace: true, w: [6, 7.5], d: [8, 10], h: [5.8, 7.2], set: 3.4, gap: [0, 0], cols: ['#b5654a', '#a0503e', '#c98b5e', '#8e5a45', '#c7a27a', '#b86f52'] },
-    docks: { name: 'Harbour Yards', w: [24, 44], d: [18, 34], h: [8, 12], set: 3, gap: [2, 8], kinds: ['ware'], cols: ['#8aa0a8', '#a0806a', '#9a9a8a', '#7d8f7a', '#b0a088'] },
-    industrial: { name: 'Foundry Row', w: [20, 40], d: [16, 30], h: [7, 14], set: 3, gap: [2, 6], chimneys: 0.3, kinds: ['ware', 'ware', 'brick'], cols: ['#9aa38f', '#a88f74', '#8f9aa3', '#b0a48c'] },
-    suburb: { name: 'Orchard Vale' },
-  };
+  const STYLE = MAP.districtStyles;
   function districtAt(x, z) {
     if (x > E_EDGE) return 'suburb';
     if (z < -90) return x < -130 ? 'docks' : 'industrial';
@@ -1146,7 +1072,7 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
     if (z >= 140 || (c && z > 60 && x > c[0])) return 'residential';
     return 'westend';
   }
-  const SUBURB = { x1: 206, z1: -45, x2: 400, z2: 300 };
+  const SUBURB = SITES.orchardVale;
   const inSuburb = (x, z) => inRect(SUBURB, x, z);
   function districtName(x, z) {
     if (x > E_EDGE) {
@@ -2817,7 +2743,7 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
 
   // ---------- State ----------
   const G = 26, ACC = 17, BRAKE = 32, REV_ACC = 9, REV_MAX = 11, VMAX = 46, WHEELBASE = 2.7;
-  const SPAWN = { x: -4.5, z: -30, h: 0 };
+  const SPAWN = MAP.spawn;
   const s = {};
   let damage = 0, splashT = 0, safeT = 0;
   const lastSafe = { ...SPAWN };
@@ -3500,9 +3426,9 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
 
   // ---------- Radar ----------
   const MXM = 900, MZM = 510; // radar map canvas covers x -600..900, z -510..510 at 1 px per metre (mirrored to match the driver's view)
-  const MAP = document.createElement('canvas'); MAP.width = MXM + 600; MAP.height = MZM * 2;
+  const RADAR = document.createElement('canvas'); RADAR.width = MXM + 600; RADAR.height = MZM * 2;
   {
-    const g = MAP.getContext('2d');
+    const g = RADAR.getContext('2d');
     const R = (x1, z1, x2, z2) => g.fillRect(MXM - x2, MZM - z2, x2 - x1, z2 - z1);
     const path = pts => { g.beginPath(); pts.forEach(([x, z], i) => i ? g.lineTo(MXM - x, MZM - z) : g.moveTo(MXM - x, MZM - z)); };
     const circle = (x, z, r) => { g.beginPath(); g.arc(MXM - x, MZM - z, r, 0, Math.PI * 2); g.fill(); };
@@ -3567,7 +3493,7 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
     mctx.rotate(s.h);
     mctx.scale(k, k);
     mctx.translate(-(MXM - s.x), -(MZM - s.z));
-    mctx.drawImage(MAP, 0, 0);
+    mctx.drawImage(RADAR, 0, 0);
     if (racing) {
       mctx.strokeStyle = 'rgba(79, 214, 255, 0.9)'; mctx.lineWidth = 5; mctx.lineJoin = 'round';
       mctx.beginPath();
@@ -3643,9 +3569,9 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
 
   // ---------- Missions ----------
   const MISSIONS = {
-    coins: { name: 'Coin Rush', marker: { x: -4.5, z: 34 }, color: raw(0xffc93c), emissive: raw(0xc98a00), blip: '#ffd23f', letter: 'M', bestKey: 'proving-ground-coin-rush-best' },
-    race: { name: 'Island Loop', marker: { x: -35, z: 4.5 }, color: raw(0x4fd6ff), emissive: raw(0x1a7fa8), blip: '#4fd6ff', letter: 'R', bestKey: 'proving-ground-island-loop-v2-best' },
-    taxi: { name: 'Fare Game', marker: { x: 35, z: -4.5 }, color: raw(0x5fe07a), emissive: raw(0x1f8a3a), blip: '#5fe07a', letter: 'T', bestKey: 'proving-ground-fare-game-best' },
+    coins: { name: 'Coin Rush', marker: MAP.missionMarkers.coins, color: raw(0xffc93c), emissive: raw(0xc98a00), blip: '#ffd23f', letter: 'M', bestKey: 'proving-ground-coin-rush-best' },
+    race: { name: 'Island Loop', marker: MAP.missionMarkers.race, color: raw(0x4fd6ff), emissive: raw(0x1a7fa8), blip: '#4fd6ff', letter: 'R', bestKey: 'proving-ground-island-loop-v2-best' },
+    taxi: { name: 'Fare Game', marker: MAP.missionMarkers.taxi, color: raw(0x5fe07a), emissive: raw(0x1f8a3a), blip: '#5fe07a', letter: 'T', bestKey: 'proving-ground-fare-game-best' },
   };
   const markerPivots = [];
   for (const key in MISSIONS) {
@@ -3683,7 +3609,7 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
   // out of the city, round the Coast Road, and back through the Spire District
   // round Crown Circus, out to the coast, all the way round, and back down Central Avenue to the finish
   const ROUTE = [[-35, 0], ...arcPts(RING.x, RING.z, RING.r, 180, 0), [70, 0], [70, -90], [200, -90], ...RIBBONS[0].pts.filter((p, i) => i % 3 === 0), [206, 210], [200, 210], [0, 210], [0, 45]];
-  const RACE_START = { x: -29, z: 4.5, h: Math.PI / 2 };
+  const RACE_START = MAP.raceStart;
   const gates = [];
   {
     const SP = 80; let acc = 0, nextAt = SP;
@@ -3802,9 +3728,7 @@ import { smaa } from 'three/addons/tsl/display/SMAANode.js';
     const hx = MX - 8, hz = 101;
     const home = { x: hx, z: hz, y: terrainH(hx, hz), yaw: Math.atan2(MX - hx, 98 - hz), zx: MX, zz: 98, name: 'Halcyon House' };
     kerbs.push(home); landmarkKerbs.push(home);
-    const LM = [['the lighthouse', 790, -10], ['Rook Farm', 420, 15], ['Brimley Park', 140, 12], ['the docks', -185, -418], ['Spire Plaza', 70, 330],
-      ['Market Square', -170, 4], ["St Mary's Church", -298, 245], ['the foundry', 60, -250], ['Shingle Beach', 700, 330], ['the harbour', -440, -330],
-      ['Central Station', 106, 76], ['Orchard Vale', 300, 130], ['Crown Circus', 0, 34], ['the canal', -385, 150], ['Hawthorn Gardens', -250, 326], ['Kettle Hill Rec', -345, 379], ['Rope Walk Warehouses', -406, -253]];
+    const LM = MAP.places.map(p => [p.name, p.x, p.z]);
     for (const [name, x, z] of LM) {
       let b = null, bd = 60;
       for (const k of kerbs) { if (k.name) continue; const d = Math.hypot(k.x - x, k.z - z); if (d < bd) { bd = d; b = k; } }

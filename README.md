@@ -4,25 +4,45 @@ A browser driving game in three.js (WebGPU, with a WebGL 2 fallback): a chunked 
 1.4 × 0.9 km with a city, a hilly countryside, AI traffic, stunt jumps, walking on foot and three
 missions (Coin Rush, Island Loop and Fare Game).
 
-## Running it
+## Layout
 
-`index.html` is the whole game in one file. Serve the folder over HTTP (any static server) and
-open it in a current Chrome or Edge. three.js and the fonts load from CDNs.
+| Path | What it is |
+| --- | --- |
+| `src/index.html` | The game: rendering, physics, traffic, missions, and the code that builds the world from the map |
+| `map/` | The map package, the authored island as data. See [map/README.md](map/README.md). |
+| `build.js` | Inlines the map into the page, giving one self-contained `dist/index.html` |
+| `tools/` | Checks: build the world in Node and fingerprint it, compare two builds |
 
-## Where this is going
+## Building and running
 
-The map is currently generated in code. The plan is to move it into data that both Claude and
-Rhino 8 can edit:
+```
+node build.js        # writes dist/index.html
+```
 
-1. **Phase 1:** pull the map out of the code into a map package (`map.json`, a terrain height grid
-   and landmarks), with the game loading it and looking the same. Plots stay procedural, with seeds.
-2. **Phase 2:** the Rhino round trip. A template `.3dm` with layers, plus import and export, with a
-   stable `pg_id` on every object.
-3. **Phase 3:** compiler work. Roads draped on the terrain, the traffic graph built from the
-   road curves, automatic vertical layering, previews and checks.
-4. **Phase 4 (optional):** live editing in Rhino.
+Open `dist/index.html` from any static server in a current Chrome or Edge. three.js and the fonts load
+from CDNs. For Cloudflare Pages, the build command is `node build.js` and the output folder is `dist`.
 
-## Baseline
+## Checking a change to the map or the world-building code
 
-The first commit is the published artifact exactly as downloaded, including the wrapper styles
-the artifact host adds on its first line.
+```
+node build.js && node tools/fingerprint.js dist/index.html after.json
+node tools/compare.js before.json after.json
+```
+
+`fingerprint.js` builds the whole world in Node, with three.js stubbed out, and hashes everything it produces:
+the road graph, buildings, colliders, terrain, trees, every number handed to three.js, and the random
+sequence. `compare.js` lists what changed between two builds and by how much. A build that should look the
+same must come out unchanged apart from the differences you expect.
+
+## Plan
+
+1. **Map as data (done).** The island's layout is in `map/`, and the game builds from it.
+2. **Rhino round trip.** A template `.3dm` with layers, plus import and export, with a stable `pg_id` on every object.
+3. **Compiler work.** Roads draped on the terrain, the traffic graph built from the road curves, automatic
+   vertical layering, previews and checks.
+4. **Live editing in Rhino (optional).**
+
+## History
+
+The first commit is the published artifact exactly as downloaded. `tools/extract-baseline.js` is the one-off
+script that pulled the map out of that version's code: `node tools/extract-baseline.js <baseline.html>`.
