@@ -1,0 +1,11 @@
+# Rhino working files and backups (exports to commit go in map/)
+*.3dmbak
+*.rhl
+
+# Tooling
+node_modules/
+vendor/
+dist/
+
+.DS_Store
+Thumbs.db
