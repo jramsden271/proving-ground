@@ -17,6 +17,12 @@ html = html.replace(/\{\{([\w./-]+)\}\}/g, (_, f) => {
   return text.replace(/<\//g, '<\\/');
 });
 
+// The overlays (pause menu, mission cards, toasts) are shown and hidden with the hidden attribute, and their own
+// display rules would override the browser's default for it. Without this rule they all show at once and block input.
+if (!html.includes('[hidden]') || !/\[hidden\][^{]*\{\s*display:\s*none\s*!important/.test(html)) {
+  throw new Error('src/index.html needs a [hidden] { display: none !important } rule');
+}
+
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, html);
 console.log(`Wrote ${path.relative(process.cwd(), out)} (${(fs.statSync(out).size / 1024).toFixed(0)} KB)`);
