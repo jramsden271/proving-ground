@@ -11,7 +11,8 @@ missions (Coin Rush, Island Loop and Fare Game).
 | `src/index.html` | The game: rendering, physics, traffic, missions, and the code that builds the world from the map |
 | `map/` | The map package, the authored island as data. See [map/README.md](map/README.md). |
 | `build.js` | Inlines the map into the page, giving one self-contained `dist/index.html` |
-| `tools/` | Checks: build the world in Node and fingerprint it, compare two builds |
+| `rhino/` | Import and export scripts for Rhino 8. See [rhino/README.md](rhino/README.md). |
+| `tools/` | Checks: build the world in Node and fingerprint it, compare two builds, tidy map.json |
 
 ## Building and running
 
@@ -37,7 +38,8 @@ same must come out unchanged apart from the differences you expect.
 ## Plan
 
 1. **Map as data (done).** The island's layout is in `map/`, and the game builds from it.
-2. **Rhino round trip.** A template `.3dm` with layers, plus import and export, with a stable `pg_id` on every object.
+2. **Rhino round trip (built, awaiting its first run in Rhino).** Import and export scripts, a stable `pg_id` on every object, three-way merges, and
+   procedural fill seeded per area so edits stay local.
 3. **Compiler work.** Roads draped on the terrain, the traffic graph built from the road curves, automatic
    vertical layering, previews and checks.
 4. **Live editing in Rhino (optional).**
